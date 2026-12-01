@@ -257,57 +257,103 @@ export async function generateQuotePDF(quote: Quote, company: CompanyInfo): Prom
   renderTableHeader(currentY);
   currentY += 8;
 
-  // Table Rows with dynamic height for full wrapped description
+  // Table Rows with automatic line-by-line pagination across pages so long descriptions don't waste space
   const descMaxWidth = 84;
+  const tableBottomLimit = pageHeight - 18; // Footer starts at pageHeight - 12 (6mm safe margin)
+  const descLineHeight = 3.8;
+  const rowTopPad = 5.2;
+  const rowBottomPad = 3.6;
+
   quote.items.forEach((item, index) => {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.2);
-    const wrappedDesc = doc.splitTextToSize(item.description || '-', descMaxWidth);
-    const rowHeight = Math.max(10, wrappedDesc.length * 4 + 4.5);
-
-    // Handle page break if needed
-    if (currentY + rowHeight > pageHeight - 40) {
-      doc.addPage();
-      currentY = 18;
-      renderTableHeader(currentY);
-      currentY += 8;
-    }
-
+    const normalizedDesc = (item.description || '-').replace(/\r\n/g, '\n');
+    const rawWrapped = doc.splitTextToSize(normalizedDesc, descMaxWidth) as string[];
+    const wrappedDesc = rawWrapped.length > 0 ? rawWrapped : ['-'];
+    const totalLines = wrappedDesc.length;
     const isEven = index % 2 === 0;
-    doc.setFillColor(isEven ? 255 : 248, isEven ? 255 : 250, isEven ? 255 : 252);
-    doc.rect(margin, currentY, contentWidth, rowHeight, 'F');
 
-    // Bottom border
-    doc.setDrawColor(226, 232, 240);
-    doc.line(margin, currentY + rowHeight, pageWidth - margin, currentY + rowHeight);
+    let lineOffset = 0;
+    let isFirstChunk = true;
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.2);
-    doc.setTextColor(71, 85, 105);
-    doc.text(String(index + 1), colPositions.item + 3, currentY + 5.5);
+    while (lineOffset < totalLines) {
+      let availableHeight = tableBottomLimit - currentY;
+      const remainingLines = totalLines - lineOffset;
+      const minLinesRequired = Math.min(remainingLines, 2);
+      const minHeightRequired = rowTopPad + (minLinesRequired - 1) * descLineHeight + rowBottomPad;
 
-    doc.setTextColor(15, 23, 42);
-    doc.text(wrappedDesc, colPositions.desc, currentY + 5.5);
+      // Only break to next page if fewer than 2 lines (or full short item) fit in remaining space
+      if (availableHeight < minHeightRequired) {
+        doc.addPage();
+        currentY = 18;
+        renderTableHeader(currentY);
+        currentY += 8;
+        availableHeight = tableBottomLimit - currentY;
+      }
 
-    doc.setTextColor(71, 85, 105);
-    doc.text(String(item.quantity), colPositions.qty + 3, currentY + 5.5);
-    doc.text(formatCurrency(item.unitPrice), colPositions.unit, currentY + 5.5);
-    doc.text(item.discountPercent > 0 ? `${item.discountPercent}%` : '-', colPositions.disc + 2, currentY + 5.5);
+      const maxLinesOnPage = Math.max(
+        1,
+        Math.floor((availableHeight - rowTopPad - rowBottomPad) / descLineHeight) + 1
+      );
+      const chunkCount = Math.min(remainingLines, maxLinesOnPage);
+      const chunkLines = wrappedDesc.slice(lineOffset, lineOffset + chunkCount);
+      const isLastChunk = lineOffset + chunkCount >= totalLines;
 
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(formatCurrency(item.subtotal), colPositions.subtotal - 2, currentY + 5.5, { align: 'right' });
+      const computedHeight = rowTopPad + (chunkCount - 1) * descLineHeight + rowBottomPad;
+      const chunkHeight = Math.max(isFirstChunk ? 10 : 8, computedHeight);
 
-    currentY += rowHeight;
+      // Row fill
+      doc.setFillColor(isEven ? 255 : 248, isEven ? 255 : 250, isEven ? 255 : 252);
+      doc.rect(margin, currentY, contentWidth, chunkHeight, 'F');
+
+      // Row bottom border (lighter divider if item continues on next page)
+      doc.setDrawColor(isLastChunk ? 226 : 241, isLastChunk ? 232 : 245, isLastChunk ? 240 : 249);
+      doc.line(margin, currentY + chunkHeight, pageWidth - margin, currentY + chunkHeight);
+
+      if (isFirstChunk) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.2);
+        doc.setTextColor(71, 85, 105);
+        doc.text(String(index + 1), colPositions.item + 3, currentY + rowTopPad);
+
+        doc.text(String(item.quantity), colPositions.qty + 3, currentY + rowTopPad);
+        doc.text(formatCurrency(item.unitPrice), colPositions.unit, currentY + rowTopPad);
+        doc.text(item.discountPercent > 0 ? `${item.discountPercent}%` : '-', colPositions.disc + 2, currentY + rowTopPad);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 23, 42);
+        doc.text(formatCurrency(item.subtotal), colPositions.subtotal - 2, currentY + rowTopPad, { align: 'right' });
+      } else {
+        doc.setFont('helvetica', 'italic');
+        doc.setFontSize(6.5);
+        doc.setTextColor(148, 163, 184);
+        doc.text('cont.', colPositions.item + 1.5, currentY + rowTopPad);
+      }
+
+      // Render description lines cleanly line-by-line
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(15, 23, 42);
+      chunkLines.forEach((line, lIdx) => {
+        if (line) {
+          doc.text(line, colPositions.desc, currentY + rowTopPad + lIdx * descLineHeight);
+        }
+      });
+
+      currentY += chunkHeight;
+      lineOffset += chunkCount;
+      isFirstChunk = false;
+
+      if (!isLastChunk) {
+        doc.addPage();
+        currentY = 18;
+        renderTableHeader(currentY);
+        currentY += 8;
+      }
+    }
   });
 
   currentY += 6;
-
-  // Ensure space for totals & signatures
-  if (currentY + 80 > pageHeight - 15) {
-    doc.addPage();
-    currentY = 20;
-  }
 
   // Totals Area (Right aligned)
   const totalsBoxWidth = 78;
@@ -315,12 +361,21 @@ export async function generateQuotePDF(quote: Quote, company: CompanyInfo): Prom
 
   const showIva = quote.applyIva !== false && quote.taxAmount > 0;
   const showIsr = Boolean(quote.applyIsr && quote.isrAmount && quote.isrAmount > 0);
-  
+
   let lineCount = 2; // subtotal and total
   if (quote.discountTotal > 0) lineCount++;
   if (showIva) lineCount++;
   if (showIsr) lineCount++;
   const boxHeight = Math.max(34, lineCount * 6 + 12);
+
+  // Only break page before totals if the totals box doesn't fit cleanly above the footer
+  if (currentY + boxHeight > tableBottomLimit) {
+    doc.addPage();
+    currentY = 18;
+  }
+
+  const totalsStartY = currentY;
+  const totalsStartPage = doc.getNumberOfPages();
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
@@ -364,26 +419,52 @@ export async function generateQuotePDF(quote: Quote, company: CompanyInfo): Prom
   rowY += 5.5;
   totalItem('TOTAL NETO (MXN):', formatCurrency(quote.total), rowY, true, true);
 
-  // Additional Notes (Left side of totals)
+  // Additional Notes (Left side of totals, paginated if very long)
   const termsWidth = contentWidth - totalsBoxWidth - 8;
-  let leftSectionEndY = currentY;
+  let leftSectionEndY = totalsStartY;
 
   if (quote.notes) {
-    const notesStartY = currentY + 5;
+    let notesY = totalsStartY + 5;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(39, 24, 113);
-    doc.text('NOTAS ADICIONALES:', margin, notesStartY);
+    doc.text('NOTAS ADICIONALES:', margin, notesY);
+    notesY += 5;
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    const notesLines = doc.splitTextToSize(quote.notes, termsWidth);
-    doc.text(notesLines, margin, notesStartY + 5);
-    leftSectionEndY = notesStartY + 5 + notesLines.length * 4;
+    const notesLines = doc.splitTextToSize(quote.notes.replace(/\r\n/g, '\n'), termsWidth) as string[];
+    const noteLineHeight = 4;
+
+    notesLines.forEach((line) => {
+      if (notesY + noteLineHeight > tableBottomLimit) {
+        doc.addPage();
+        notesY = 18;
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+      }
+      if (line) {
+        doc.text(line, margin, notesY);
+      }
+      notesY += noteLineHeight;
+    });
+
+    leftSectionEndY = notesY;
   }
 
-  currentY = Math.max(currentY + boxHeight + 8, leftSectionEndY + 8);
+  const notesEndPage = doc.getNumberOfPages();
+  currentY =
+    notesEndPage > totalsStartPage
+      ? leftSectionEndY + 8
+      : Math.max(totalsStartY + boxHeight + 8, leftSectionEndY + 8);
+
+  // Ensure space for Signatures Block without leaving unnecessary blank pages
+  if (currentY + 26 > tableBottomLimit) {
+    doc.addPage();
+    currentY = 20;
+  }
 
   // Signatures / Acceptance Block
   doc.setDrawColor(203, 213, 225);
